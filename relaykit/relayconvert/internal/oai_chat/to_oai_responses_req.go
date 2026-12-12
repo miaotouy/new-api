@@ -241,9 +241,21 @@ func ChatCompletionsRequestToResponsesRequest(ctx context.Context, req *dto.Gene
 					"detail":    relaymedia.ResponsesImageDetail(sourceDetail),
 				})
 			case dto.ContentTypeInputAudio:
+				audio := part.GetInputAudio()
+				if audio == nil || audio.Data == "" || strings.TrimSpace(audio.Format) == "" {
+					return nil, errors.New("input_audio requires data and format")
+				}
+				audioURL := audio.Data
+				if !strings.HasPrefix(audioURL, "data:") {
+					format := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(audio.Format)), "audio/")
+					if format == "mp3" {
+						format = "mpeg"
+					}
+					audioURL = "data:audio/" + format + ";base64," + audio.Data
+				}
 				contentParts = append(contentParts, map[string]any{
-					"type":        "input_audio",
-					"input_audio": part.InputAudio,
+					"type":      "input_audio",
+					"audio_url": audioURL,
 				})
 			case dto.ContentTypeFile:
 				// Responses carries the file fields on the input_file part itself.

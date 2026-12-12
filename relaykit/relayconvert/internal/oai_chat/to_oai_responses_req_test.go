@@ -40,6 +40,27 @@ func TestChatCompletionsRequestToResponsesRequestInstructionsAndTools(t *testing
 	assert.Equal(t, "function_call_output", ojson.GetBytes(got.Input, "3.type").String())
 }
 
+func TestChatCompletionsRequestToResponsesRequestAudio(t *testing.T) {
+	var req dto.GeneralOpenAIRequest
+	require.NoError(t, kitutil.Unmarshal([]byte(`{
+		"model":"gpt-test", "messages":[{"role":"user", "content":[
+			{"type":"text","text":"Listen"},
+			{"type":"input_audio","input_audio":{"format":"wav","data":"UklGRg=="}},
+			{"type":"input_audio","input_audio":{"format":"mp3","data":"SUQz"}},
+			{"type":"input_audio","input_audio":{"format":"wav","data":"data:audio/wav;base64,UklGRg=="}}
+		]}]
+	}`), &req))
+
+	got, err := ChatCompletionsRequestToResponsesRequest(t.Context(), &req)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[
+		{"type":"input_text","text":"Listen"},
+		{"type":"input_audio","audio_url":"data:audio/wav;base64,UklGRg=="},
+		{"type":"input_audio","audio_url":"data:audio/mpeg;base64,SUQz"},
+		{"type":"input_audio","audio_url":"data:audio/wav;base64,UklGRg=="}
+	]`, ojson.GetBytes(got.Input, "0.content").Raw)
+}
+
 func TestChatCompletionsRequestToResponsesRequestImageDetail(t *testing.T) {
 	tests := []struct {
 		name     string
