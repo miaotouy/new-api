@@ -68,6 +68,9 @@ export type LaneKey =
   | 'audioOutput'
 
 export type ModelRatioData = {
+  // A provider edit must not materialize a default, including a zero-price
+  // visual-editor placeholder or a built-in expression.
+  providerPricesOnly?: boolean
   pluginBillingExpr?: Record<string, string>
   name: string
   price?: string
@@ -320,11 +323,11 @@ export function buildPreviewRows(
       currency
     )
   }
-  let createCacheLabel = t('Cache write price')
+  let createCacheLabel = t('Standard cache write price')
   if (cacheWriteMode === 'claude_ttl') {
-    createCacheLabel = t('Cache Creation (5m)')
+    createCacheLabel = t('Cache create (5m) price')
   } else if (cacheWriteMode === 'openai_ttl') {
-    createCacheLabel = t('Cache Creation (30m)')
+    createCacheLabel = t('Cache create (30m) price')
   }
   const rows: PreviewRow[] = [
     {

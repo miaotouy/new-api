@@ -89,8 +89,8 @@ export async function updateApiKey(
 
 // Delete a single API key
 export async function deleteApiKey(id: number): Promise<ApiResponse> {
-  const res = await api.delete(`/api/token/${id}/`);
-  return res.data;
+  const res = await api.post(`/api/token/${id}/delete`)
+  return res.data
 }
 
 // Batch delete multiple API keys

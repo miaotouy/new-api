@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
 import { Ban, Plus, RotateCcw, Trash2 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -50,7 +51,10 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { formatQuota } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
-import { getServerMessage } from '@/lib/server-error-message'
+import {
+  getServerMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   getAdminPlans,
@@ -61,7 +65,7 @@ import {
   resetUserSubscriptionsByPlan,
 } from '../../api'
 import { formatTimestamp } from '../../lib'
-import type { PlanRecord, UserSubscriptionRecord } from '../../types'
+import type { UserSubscriptionRecord } from '../../types'
 
 interface Props {
   open: boolean
@@ -107,10 +111,25 @@ function SubscriptionStatusBadge(props: {
 
 export function UserSubscriptionsDialog(props: Props) {
   const { t } = useTranslation()
-  const [loading, setLoading] = useState(false)
+  const userId = props.open ? props.user?.id : undefined
+  const [previousUserId, setPreviousUserId] = useState(userId)
   const [creating, setCreating] = useState(false)
-  const [plans, setPlans] = useState<PlanRecord[]>([])
-  const [subs, setSubs] = useState<UserSubscriptionRecord[]>([])
+  const plansQuery = useQuery({
+    queryKey: ['admin-subscription-plans'],
+    queryFn: async () => requireServerSuccess(await getAdminPlans()).data,
+    enabled: Boolean(userId),
+  })
+  const subscriptionsQuery = useQuery({
+    queryKey: ['admin-user-subscriptions', userId],
+    queryFn: async () => {
+      if (!userId) return []
+      return requireServerSuccess(await getUserSubscriptions(userId)).data
+    },
+    enabled: Boolean(userId),
+  })
+  const plans = useMemo(() => plansQuery.data ?? [], [plansQuery.data])
+  const subs = subscriptionsQuery.data ?? []
+  const loading = plansQuery.isFetching || subscriptionsQuery.isFetching
   const [selectedPlanId, setSelectedPlanId] = useState<string>('')
   const [resetting, setResetting] = useState(false)
   const [advanceResetTime, setAdvanceResetTime] = useState(true)
@@ -131,37 +150,13 @@ export function UserSubscriptionsDialog(props: Props) {
     return map
   }, [plans])
 
-  const loadData = useCallback(async () => {
-    if (!props.user?.id) return
-    setLoading(true)
-    try {
-      const [plansRes, subsRes] = await Promise.all([
-        getAdminPlans(),
-        getUserSubscriptions(props.user.id),
-      ])
-      if (plansRes.success) {
-        setPlans(plansRes.data || [])
-      } else {
-        handleServerError(plansRes)
-      }
-      if (subsRes.success) {
-        setSubs(subsRes.data || [])
-      } else {
-        handleServerError(subsRes)
-      }
-    } catch (error) {
-      handleServerError(error, t('Loading failed'))
-    } finally {
-      setLoading(false)
-    }
-  }, [props.user?.id, t])
+  if (userId !== previousUserId) {
+    setPreviousUserId(userId)
+    setSelectedPlanId('')
+  }
 
-  useEffect(() => {
-    if (props.open && props.user?.id) {
-      setSelectedPlanId('')
-      loadData()
-    }
-  }, [props.open, props.user?.id, loadData])
+  const loadData = () =>
+    Promise.all([plansQuery.refetch(), subscriptionsQuery.refetch()])
 
   const handleCreate = async () => {
     if (!props.user?.id || !selectedPlanId) {
@@ -203,7 +198,7 @@ export function UserSubscriptionsDialog(props: Props) {
       } else {
         const res = await deleteUserSubscription(confirmAction.subId)
         if (res.success) {
-          toast.success(t('Deleted'))
+          toast.success(t('Deleted successfully'))
           await loadData()
           props.onSuccess?.()
         } else {
@@ -277,6 +272,7 @@ export function UserSubscriptionsDialog(props: Props) {
             </div>
 
             <StaticDataTable
+              className='shrink-0'
               data={loading ? [] : subs}
               getRowKey={(record) => record.subscription.id}
               emptyClassName={loading ? 'py-8' : 'text-muted-foreground py-8'}

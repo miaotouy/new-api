@@ -20,7 +20,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, KeyRound, Settings2, WalletCards } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useForm, type SubmitErrorHandler } from "react-hook-form";
+import { useForm, useWatch, type SubmitErrorHandler } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -81,8 +81,8 @@ import {
   getApiKeyRoutes,
   getTokenAutoGroups,
   updateApiKeyRoutes,
-} from "../api";
-import { ERROR_MESSAGES, SUCCESS_MESSAGES } from "../constants";
+} from '../api'
+import { DEFAULT_GROUP, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
   getApiKeyFormSchema,
   type ApiKeyFormValues,
@@ -109,6 +109,11 @@ type ApiKeyMutateDrawerProps = {
   currentRow?: ApiKey;
 };
 
+function batchApiKeyName(name: string, index: number) {
+  if (index === 0 && name) return name
+  return `${name || 'default'}-${Math.random().toString(36).slice(2, 8)}`
+}
+
 export function ApiKeysMutateDrawer({
   open,
   onOpenChange,
@@ -122,9 +127,10 @@ export function ApiKeysMutateDrawer({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [routeItems, setRouteItems] = useState<ApiKeyRouteRule[]>([]);
-  const [initializedTarget, setInitializedTarget] = useState<string | null>(
-    null,
-  );
+  const [initialForm, setInitialForm] = useState<{
+    target: string
+    values: ApiKeyFormValues
+  } | null>(null)
   const defaultUseAutoGroup = status?.default_use_auto_group === true;
 
   // Fetch models
@@ -186,9 +192,13 @@ export function ApiKeysMutateDrawer({
         desc: info.desc ? translateServerText(t, info.desc) : key,
         ratio: info.ratio,
       })),
-    [groupsData, t],
-  );
-  const backendHasAuto = groups.some((g) => g.value === "auto");
+    [groupsData, t]
+  )
+  const groupSelectOptions = useMemo<ApiKeyGroupOption[]>(
+    () => [{ value: DEFAULT_GROUP, label: t('Follow user group') }, ...groups],
+    [groups, t]
+  )
+  const backendHasAuto = groups.some((g) => g.value === 'auto')
   const availableAutoGroupNames = useMemo(
     () => groups.filter((group) => group.value !== "auto").map((g) => g.value),
     [groups],
@@ -216,84 +226,42 @@ export function ApiKeysMutateDrawer({
     [t, maxAutoGroups],
   );
 
+  const formTarget = isUpdate && currentRow ? `update:${currentRow.id}` : 'create'
+  const isFormInitialized = initialForm?.target === formTarget
+  const groupsReady = groupsFetched && !groupsFetching && autoGroupsFetched && !autoGroupsFetching
+  // Capture defaults once per open target. Background refetches must preserve edits.
+  if (initialForm && (!open || !isFormInitialized)) {
+    setInitialForm(null)
+    setRouteItems([])
+  } else if (open && !initialForm && groupsReady) {
+    if (isUpdate && apiKeyFetched && !apiKeyFetching && apiKeyData?.success && apiKeyData.data) {
+      setInitialForm({
+        target: formTarget,
+        values: transformApiKeyToFormDefaults(apiKeyData.data, availableAutoGroupNames, maxAutoGroups),
+      })
+    } else if (!isUpdate && !statusLoading) {
+      setInitialForm({
+        target: formTarget,
+        values: getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto),
+      })
+    }
+  }
   const form = useForm<ApiKeyFormValues>({
     resolver: zodResolver(schema),
     defaultValues: getApiKeyFormDefaultValues(defaultUseAutoGroup),
-  });
-
-  // Load existing data when updating
+  })
   useEffect(() => {
-    if (!open) {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
-      )
-      setInitializedTarget(null)
-      return
-    }
-    if (
-      !groupsFetched ||
-      groupsFetching ||
-      !autoGroupsFetched ||
-      autoGroupsFetching
-    ) {
-      return;
-    }
-    if (isUpdate && (!apiKeyFetched || apiKeyFetching)) return;
-    if (!isUpdate && statusLoading) return;
-
-    const target =
-      isUpdate && currentRow ? `update:${currentRow.id}` : "create";
-    if (initializedTarget === target) return;
-    if (isUpdate && currentRow) {
-      if (apiKeyData?.success && apiKeyData.data) {
-        form.reset(
-          transformApiKeyToFormDefaults(
-            apiKeyData.data,
-            availableAutoGroupNames,
-            maxAutoGroups,
-          ),
-        );
-        setInitializedTarget(target);
-      }
-    } else {
-      form.reset(
-        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto),
-      );
-      setInitializedTarget(target);
-    }
-  }, [
-    open,
-    isUpdate,
-    currentRow,
-    form,
-    defaultUseAutoGroup,
-    statusLoading,
-    backendHasAuto,
-    groupsFetched,
-    groupsFetching,
-    autoGroupsFetched,
-    autoGroupsFetching,
-    apiKeyData,
-    apiKeyFetched,
-    apiKeyFetching,
-    availableAutoGroupNames,
-    maxAutoGroups,
-    initializedTarget,
-  ]);
-
-  const formTarget =
-    isUpdate && currentRow ? `update:${currentRow.id}` : "create";
-  const isFormInitialized = initializedTarget === formTarget;
-  const selectedGroup = form.watch("group");
+    if (initialForm) form.reset(initialForm.values)
+  }, [form, initialForm])
+  const selectedGroup = useWatch({ control: form.control, name: "group" });
 
   useEffect(() => {
-    if (!open || !isUpdate || currentRowId === undefined) {
-      if (!isUpdate) setRouteItems([]);
-      return;
-    }
+    if (!open || !isUpdate || currentRowId === undefined) return
+    let active = true
     void getApiKeyRoutes(currentRowId).then((result) => {
-      setRouteItems(result.success && result.data ? result.data : []);
-    });
+      if (active) setRouteItems(result.success && result.data ? result.data : [])
+    })
+    return () => { active = false }
   }, [open, isUpdate, currentRowId]);
 
   // Correct group after groups load: if the form value is not in available groups, fall back
@@ -351,10 +319,7 @@ export function ApiKeysMutateDrawer({
         for (let i = 0; i < count; i++) {
           const result = await createApiKey({
             ...basePayload,
-            name:
-              i === 0 && data.name
-                ? data.name
-                : `${data.name || "default"}-${Math.random().toString(36).slice(2, 8)}`,
+            name: batchApiKeyName(data.name, i),
           });
           if (result.success) {
             successCount++;
@@ -418,9 +383,9 @@ export function ApiKeysMutateDrawer({
   const quotaPlaceholder = tokensOnly
     ? t("Enter quota in tokens")
     : t("Enter quota in {{currency}}", { currency: currencyLabel });
-  const autoGroupsMode = form.watch("auto_groups_mode");
-  const unlimitedQuota = form.watch("unlimited_quota");
-  const routeMode = form.watch("route_mode");
+  const autoGroupsMode = useWatch({ control: form.control, name: "auto_groups_mode" });
+  const unlimitedQuota = useWatch({ control: form.control, name: "unlimited_quota" });
+  const routeMode = useWatch({ control: form.control, name: "route_mode" });
   const routeGroups = groups
     .map((group) => group.value)
     .filter((group) => group !== "auto");
@@ -492,7 +457,7 @@ export function ApiKeysMutateDrawer({
                     <FormLabel>{t("Group")}</FormLabel>
                     <FormControl>
                       <ApiKeyGroupCombobox
-                        options={groups}
+                        options={groupSelectOptions}
                         value={field.value}
                         onValueChange={(group) => {
                           field.onChange(group);

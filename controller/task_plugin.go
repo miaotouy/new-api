@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/plugins"
 	"github.com/QuantumNous/new-api/relay/requestplugin"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
@@ -346,7 +347,7 @@ func ListTaskPlugins(c *gin.Context) {
 			item.Remark = row.Remark
 			if message := runtimeErrors[key]; message != "" {
 				item.RuntimeStatus = "compile_failed"
-				item.RuntimeError = message
+				item.RuntimeError = common.PublicErrorText(message)
 			} else if runtimeMeta, ok := override[key]; ok {
 				item.Meta = runtimeMeta
 			} else if !row.Enabled {
@@ -372,7 +373,7 @@ func ListTaskPlugins(c *gin.Context) {
 				item.RuntimeStatus = "disabled"
 			} else if message := runtimeErrors[key]; message != "" {
 				item.RuntimeStatus = "compile_failed"
-				item.RuntimeError = message
+				item.RuntimeError = common.PublicErrorText(message)
 			}
 		}
 		if !hasFactory {
@@ -418,6 +419,10 @@ func GetTaskPluginRuntime(c *gin.Context) {
 	}
 	if lastRebuild.Status == "" {
 		lastRebuild.Status = "never"
+	}
+	lastRebuild.Error = common.PublicErrorText(lastRebuild.Error)
+	for key, detail := range pluginErrors {
+		pluginErrors[key] = common.PublicErrorText(detail)
 	}
 	lastRebuild.PluginErrorCount = len(pluginErrors)
 	if lastRebuild.Status == "success" && len(pluginErrors) > 0 {
@@ -910,6 +915,20 @@ func UpdateTaskPluginMarketplaceSources(c *gin.Context) {
 	common.ApiSuccess(c, sources)
 }
 
+// imageGenerationModels lists the models a manual test can submit via
+// the synchronous host protocol, independently of the ordinary relay paths.
+func imageGenerationModels(meta jsplugin.Meta) []string {
+	for _, claim := range meta.Protocols {
+		if claim.Name == jsplugin.ProtocolOpenAIImage {
+			if len(claim.Models) == 0 {
+				return meta.Models
+			}
+			return claim.Models
+		}
+	}
+	return nil
+}
+
 // relayPaths lists the incoming paths of a plugin's relay routes, each once.
 func relayPaths(meta jsplugin.Meta) []string {
 	paths := make([]string, 0, len(meta.Relay))
@@ -919,6 +938,28 @@ func relayPaths(meta jsplugin.Meta) []string {
 		}
 	}
 	return paths
+}
+
+// relayRouteOptions lists the relay routes a channel of the plugin can switch
+// on or off, management routes left out. key is the plugin_routes key and
+// default_enabled whether a channel that has not switched it serves it.
+func relayRouteOptions(meta jsplugin.Meta) []gin.H {
+	routes := make([]gin.H, 0, len(meta.Relay))
+	for index, route := range meta.Relay {
+		path := strings.TrimSpace(route.IncomingPath)
+		if path == dto.AdvancedCustomModelListPath || path == dto.AdvancedCustomBalancePath {
+			continue
+		}
+		routes = append(routes, gin.H{
+			"key":             jsplugin.RelayRouteKey(route),
+			"incoming_path":   path,
+			"upstream_path":   route.UpstreamPath,
+			"converter":       strings.TrimSpace(route.Converter),
+			"models":          route.Models,
+			"default_enabled": meta.RelayRouteDefault(index),
+		})
+	}
+	return routes
 }
 
 func GetTaskPluginOptions(c *gin.Context) {
@@ -984,12 +1025,17 @@ func GetTaskPluginOptions(c *gin.Context) {
 				"refresh":         parts.Refresh,
 
 				// The channel form of a provider or task channel.
-				"channelConfig":      loaded.Meta.ChannelConfig,
-				"keyHint":            nil,
-				"checkKey":           loaded.HasProviderHook("checkKey"),
-				"balance":            loaded.HasProviderHook("buildBalanceRequest") && loaded.HasProviderHook("parseBalance"),
-				"relayPaths":         relayPaths(loaded.Meta),
-				"responsesWebsocket": loaded.Meta.ServesResponsesWebSocket(""),
+				"channelConfig":         loaded.Meta.ChannelConfig,
+				"keyHint":               nil,
+				"checkKey":              loaded.HasProviderHook("checkKey"),
+				"balance":               loaded.HasProviderHook("buildBalanceRequest") && loaded.HasProviderHook("parseBalance"),
+				"relayPaths":            relayPaths(loaded.Meta),
+				"imageGenerationModels": imageGenerationModels(loaded.Meta),
+				"relayRoutes":           relayRouteOptions(loaded.Meta),
+				"responsesWebsocket":    loaded.Meta.ServesResponsesWebSocket(""),
+			}
+			if hash := loaded.MediaReadHash(); hash != "" {
+				option["media_read_hash"] = hash
 			}
 			if len(loaded.Meta.KeyHint) > 0 {
 				option["keyHint"] = loaded.Meta.KeyHint

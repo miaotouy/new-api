@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -119,13 +120,17 @@ func LogTokenUsageData(params TokenUsageDataLogParams) {
 // FlushTokenUsageDataCache persists pending token aggregates. It is called by
 // the existing dashboard data exporter so token data follows its lifecycle.
 func FlushTokenUsageDataCache() error {
+	return flushTokenUsageDataCache(context.Background())
+}
+
+func flushTokenUsageDataCache(ctx context.Context) error {
 	tokenUsageCacheLock.Lock()
 	pending := tokenUsageCache
 	tokenUsageCache = make(map[string]*TokenUsageData)
 	tokenUsageCacheLock.Unlock()
 
 	for key, data := range pending {
-		if err := upsertTokenUsageData(data); err != nil {
+		if err := upsertTokenUsageData(DB.WithContext(ctx), data); err != nil {
 			tokenUsageCacheLock.Lock()
 			for pendingKey, pendingData := range pending {
 				if current := tokenUsageCache[pendingKey]; current != nil {
@@ -144,16 +149,16 @@ func FlushTokenUsageDataCache() error {
 	return nil
 }
 
-func upsertTokenUsageData(data *TokenUsageData) error {
+func upsertTokenUsageData(db *gorm.DB, data *TokenUsageData) error {
 	var existing TokenUsageData
-	err := DB.Where("user_id = ? AND username = ? AND model_name = ? AND created_at = ?",
+	err := db.Where("user_id = ? AND username = ? AND model_name = ? AND created_at = ?",
 		data.UserID, data.Username, data.ModelName, data.CreatedAt).First(&existing).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		createErr := DB.Create(data).Error
+		createErr := db.Create(data).Error
 		if createErr == nil {
 			return nil
 		}
-		if err := DB.Where("user_id = ? AND username = ? AND model_name = ? AND created_at = ?",
+		if err := db.Where("user_id = ? AND username = ? AND model_name = ? AND created_at = ?",
 			data.UserID, data.Username, data.ModelName, data.CreatedAt).First(&existing).Error; err != nil {
 			return createErr
 		}
@@ -161,7 +166,7 @@ func upsertTokenUsageData(data *TokenUsageData) error {
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
-	return DB.Model(&TokenUsageData{}).Where("id = ?", existing.ID).Updates(map[string]any{
+	return db.Model(&TokenUsageData{}).Where("id = ?", existing.ID).Updates(map[string]any{
 		"input_tokens":  gorm.Expr("input_tokens + ?", data.InputTokens),
 		"output_tokens": gorm.Expr("output_tokens + ?", data.OutputTokens),
 		"cached_tokens": gorm.Expr("cached_tokens + ?", data.CachedTokens),
@@ -169,7 +174,7 @@ func upsertTokenUsageData(data *TokenUsageData) error {
 }
 
 func AddTokenUsageData(data *TokenUsageData) error {
-	return upsertTokenUsageData(data)
+	return upsertTokenUsageData(DB, data)
 }
 
 func ClearTokenUsageData(startTime, endTime int64) error {

@@ -19,12 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useState } from 'react'
+import { createRef, useState } from 'react'
 import { toast } from 'sonner'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import {
   ModelPricingEditorPanel,
+  type ModelPricingEditorPanelHandle,
   type ModelRatioData,
 } from '@/features/system-settings/models/model-pricing-sheet'
 import { api } from '@/lib/api'
@@ -164,6 +165,80 @@ it('keeps the copied draft untouched by later edits to the target form', async (
   await user.type(targetInput, '7')
   await user.click(paste)
   expect(screen.getByRole('textbox', { name: 'Input price' })).toHaveValue('3')
+})
+
+it('opens the model editor after pasting over a provider-only draft and preserves the target provider price', async () => {
+  const user = userEvent.setup()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  client.setQueryData(['status'], null)
+  clients.push(client)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { effective: {} } },
+  })
+  const ref = createRef<ModelPricingEditorPanelHandle>()
+  const providerPrice = 'tier("base", u("seconds") * 0.8)'
+  const onDirtyChange = vi.fn()
+
+  render(
+    <QueryClientProvider client={client}>
+      <ModelPricingEditorPanel
+        ref={ref}
+        editData={{
+          name: 'target-model',
+          pluginBillingExpr: { video: providerPrice },
+        }}
+        copiedPricing={{
+          name: 'source-model',
+          billingMode: 'per-token',
+          ratio: '2',
+          pluginBillingExpr: { video: 'tier("base", u("seconds") * 0.2)' },
+        }}
+        pricingEntry={{
+          model_name: 'target-model',
+          version: 'test',
+          effective: {},
+          configured: {},
+          ordinary_channel_ids: [1],
+        }}
+        pluginVariants={[
+          {
+            plugin_key: 'video',
+            plugin_name: 'Video',
+            usage_schema: { seconds: { type: 'number', unit: 'second' } },
+            configured: providerPrice,
+            effective: providerPrice,
+            compatible: true,
+            channel_ids: [2],
+            price_source: 'plugin',
+            price_model: 'target-model',
+          },
+        ]}
+        onDirtyChange={onDirtyChange}
+      />
+    </QueryClientProvider>
+  )
+
+  expect(screen.getByRole('tab', { name: 'Video' })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Paste source-model pricing' })
+  )
+  const input = screen.getByRole('textbox', { name: 'Input price' })
+  expect(input).toHaveValue('4')
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+
+  await user.clear(input)
+  await user.type(input, '6')
+  expect(await ref.current?.commitDraft()).toMatchObject({
+    name: 'target-model',
+    billingMode: 'per-token',
+    ratio: '3',
+    pluginBillingExpr: { video: providerPrice },
+  })
 })
 
 it('does not offer copy or paste when the panel has no clipboard wiring', () => {
